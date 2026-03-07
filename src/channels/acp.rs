@@ -617,6 +617,66 @@ impl AcpChannel {
         let mut process_guard = self.process.lock().await;
         *process_guard = process;
     }
+
+    /// Send a message and wait for the complete response (blocking)
+    /// This is for tools that need to wait for ACP response rather than fire-and-forget
+    pub async fn send_and_wait(&self, message: &SendMessage) -> Result<String> {
+        const MAX_SEND_ATTEMPTS: usize = 2;
+
+        let _send_guard = self.send_operation_lock.lock().await;
+
+        if !self.is_user_allowed(&message.recipient) {
+            anyhow::bail!(
+                "ACP: ignoring message from unauthorized user: {}",
+                message.recipient
+            );
+        }
+
+        let content = super::strip_tool_call_tags(&message.content);
+        let mut last_error = None;
+
+        for attempt in 0..MAX_SEND_ATTEMPTS {
+            let mut process = match self.checkout_process_for_send().await {
+                Ok(p) => p,
+                Err(e) => match self.initialize_fresh_process().await {
+                    Ok(p) => p,
+                    Err(init_err) => {
+                        return Err(anyhow::anyhow!(
+                            "ACP failed to initialize: {} (original: {})",
+                            init_err,
+                            e
+                        ));
+                    }
+                },
+            };
+
+            let session_id = process
+                .session_id
+                .as_ref()
+                .context("No active ACP session")?
+                .clone();
+
+            match self.send_prompt(&mut process, &session_id, &content).await {
+                Ok(response) => {
+                    if Self::process_is_running(&mut process) {
+                        self.restore_process(Some(process)).await;
+                    } else {
+                        self.restore_process(None).await;
+                    }
+                    return Ok(response);
+                }
+                Err(error) => {
+                    self.restore_process(None).await;
+                    if attempt + 1 < MAX_SEND_ATTEMPTS {
+                        tracing::warn!("ACP attempt {} failed, retrying: {}", attempt + 1, error);
+                    }
+                    last_error = Some(error);
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("ACP send_and_wait failed")))
+    }
 }
 
 #[async_trait]
