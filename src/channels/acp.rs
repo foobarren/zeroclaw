@@ -434,18 +434,86 @@ impl AcpChannel {
             .send_json_rpc_request(process, "session/prompt", Some(params_value))
             .await?;
 
-        // ACP delivers content via notifications, response contains metadata
-        // Return confirmation with usage stats
-        let mut response_text = String::from("✅ ACP query completed");
+        // Parse ACP session/prompt response according to protocol spec
+        // See: https://agentclientprotocol.com/protocol/prompt-turn#4-check-for-completion
+        //
+        // Response structure:
+        // {
+        //   "stopReason": "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled",
+        //   "usage"?: { "totalTokens", "inputTokens", "outputTokens", ... },
+        //   "state"?: { ... } // Optional state information
+        // }
+        //
+        // Note: Actual message content is delivered via session/update notifications,
+        // not in the response itself.
+
+        let mut response_parts = Vec::new();
+
+        // 1. Parse stop reason
+        let stop_reason = response
+            .get("stopReason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+
+        let status_emoji = match stop_reason {
+            "end_turn" => "✅",
+            "max_tokens" => "⚠️",
+            "max_turn_requests" => "⚠️",
+            "refusal" => "❌",
+            "cancelled" => "⏸️",
+            _ => "ℹ️",
+        };
+
+        response_parts.push(format!(
+            "{} ACP query {}",
+            status_emoji,
+            match stop_reason {
+                "end_turn" => "completed",
+                "max_tokens" => "reached max tokens",
+                "max_turn_requests" => "reached max turn requests",
+                "refusal" => "refused",
+                "cancelled" => "cancelled",
+                _ => "finished",
+            }
+        ));
+
+        // 2. Parse usage statistics
         if let Some(usage) = response.get("usage") {
+            let mut usage_parts = Vec::new();
+
             if let Some(total) = usage.get("totalTokens").and_then(|v| v.as_u64()) {
-                response_text.push_str(&format!("\n   Tokens: {}", total));
+                usage_parts.push(format!("{} total", total));
+            }
+            if let Some(input) = usage.get("inputTokens").and_then(|v| v.as_u64()) {
+                usage_parts.push(format!("{} in", input));
+            }
+            if let Some(output) = usage.get("outputTokens").and_then(|v| v.as_u64()) {
+                usage_parts.push(format!("{} out", output));
+            }
+            if let Some(cached_read) = usage.get("cachedReadTokens").and_then(|v| v.as_u64()) {
+                usage_parts.push(format!("{} cached", cached_read));
+            }
+
+            if !usage_parts.is_empty() {
+                response_parts.push(format!("   📊 Tokens: {}", usage_parts.join(", ")));
             }
         }
-        if let Some(stop) = response.get("stopReason").and_then(|v| v.as_str()) {
-            response_text.push_str(&format!("\n   Status: {}", stop));
+
+        // 3. Parse optional state information
+        if let Some(state) = response.get("state") {
+            // Check for mode changes
+            if let Some(mode_id) = state.get("currentModeId").and_then(|v| v.as_str()) {
+                response_parts.push(format!("   🔄 Mode: {}", mode_id));
+            }
+
+            // Check for session metadata
+            if let Some(session_id) = state.get("sessionId").and_then(|v| v.as_str()) {
+                tracing::debug!("Session state includes sessionId: {}", session_id);
+            }
         }
 
+        // 4. Log and return
+        let response_text = response_parts.join("\n");
         tracing::info!("{}", response_text);
         Ok(response_text)
     }
