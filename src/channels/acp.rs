@@ -111,15 +111,20 @@ struct JsonRpcError {
 /// ACP initialization parameters.
 #[derive(Debug, Clone, Serialize)]
 struct InitializeParams {
+    #[serde(rename = "protocolVersion")]
     protocol_version: u64,
+    #[serde(rename = "clientCapabilities")]
     client_capabilities: ClientCapabilities,
+    #[serde(rename = "clientInfo")]
     client_info: ClientInfo,
 }
 
 /// Client capabilities declaration.
 #[derive(Debug, Clone, Serialize, Default)]
 struct ClientCapabilities {
+    #[serde(rename = "fs")]
     fs: FsCapabilities,
+    #[serde(rename = "terminal")]
     terminal: bool,
     #[serde(rename = "_meta")]
     meta: Option<Value>,
@@ -128,7 +133,9 @@ struct ClientCapabilities {
 /// Filesystem capabilities.
 #[derive(Debug, Clone, Serialize, Default)]
 struct FsCapabilities {
+    #[serde(rename = "readTextFile")]
     read_text_file: bool,
+    #[serde(rename = "writeTextFile")]
     write_text_file: bool,
 }
 
@@ -143,13 +150,16 @@ struct ClientInfo {
 /// ACP session/new parameters.
 #[derive(Debug, Clone, Serialize)]
 struct SessionNewParams {
+    #[serde(rename = "cwd")]
     cwd: String,
+    #[serde(rename = "mcpServers")]
     mcp_servers: Vec<Value>,
 }
 
 /// ACP session/prompt parameters.
 #[derive(Debug, Clone, Serialize)]
 struct SessionPromptParams {
+    #[serde(rename = "sessionId")]
     session_id: String,
     prompt: Vec<PromptItem>,
 }
@@ -266,16 +276,56 @@ impl AcpChannel {
         process.stdin.write_all(b"\n").await?;
         process.stdin.flush().await?;
 
-        // Read response line with timeout
+        // Read response with timeout, handling notifications
         let mut line = String::new();
-        let timeout_duration = std::time::Duration::from_secs(30);
-        match tokio::time::timeout(timeout_duration, process.stdout.read_line(&mut line)).await {
-            Ok(read_result) => {
-                read_result
-                    .with_context(|| format!("Failed to read response for method: {}", method))?;
-            }
-            Err(_) => {
-                anyhow::bail!("Timeout waiting for ACP response for method: {}", method);
+        let timeout_duration = std::time::Duration::from_secs(60);
+
+        loop {
+            line.clear();
+            let read_result =
+                tokio::time::timeout(timeout_duration, process.stdout.read_line(&mut line)).await;
+
+            match read_result {
+                Ok(Ok(_)) => {
+                    line = line.trim().to_string();
+                    if line.is_empty() || !line.starts_with('{') {
+                        continue;
+                    }
+
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        // Check if this is a notification (no id field)
+                        if value.get("id").is_none() {
+                            if let Some(method) = value.get("method").and_then(|v| v.as_str()) {
+                                tracing::debug!(
+                                    "ACP notification [{}]: {}",
+                                    method,
+                                    line.chars().take(150).collect::<String>()
+                                );
+                                if method == "session/update" {
+                                    if let Some(params) = value.get("params") {
+                                        if let Some(update) = params.get("update") {
+                                            Self::handle_session_update(update);
+                                        } else {
+                                            Self::handle_session_update(params);
+                                        }
+                                    } else {
+                                        Self::handle_session_update(&value);
+                                    }
+                                }
+                            }
+                            continue; // Wait for actual response
+                        }
+                        break; // This is the response we want
+                    }
+                }
+                Ok(Err(e)) => {
+                    return Err(e).with_context(|| {
+                        format!("Failed to read response for method: {}", method)
+                    });
+                }
+                Err(_) => {
+                    anyhow::bail!("Timeout waiting for ACP response for method: {}", method);
+                }
             }
         }
 
@@ -383,24 +433,88 @@ impl AcpChannel {
             .send_json_rpc_request(process, "session/prompt", Some(params_value))
             .await?;
 
-        // Parse response to extract the actual response text
-        // The response may contain a "response" field with text content
-        let response_text = response
-            .get("response")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .with_context(|| {
-                format!(
-                    "Invalid session/prompt response: missing string field `response` for prompt {:?}: {:?}",
-                    prompt_text, response
-                )
-            })?;
+        // ACP delivers content via notifications, response contains metadata
+        // Return confirmation with usage stats
+        let mut response_text = String::from("✅ ACP query completed");
+        if let Some(usage) = response.get("usage") {
+            if let Some(total) = usage.get("totalTokens").and_then(|v| v.as_u64()) {
+                response_text.push_str(&format!("\n   Tokens: {}", total));
+            }
+        }
+        if let Some(stop) = response.get("stopReason").and_then(|v| v.as_str()) {
+            response_text.push_str(&format!("\n   Status: {}", stop));
+        }
 
+        tracing::info!("{}", response_text);
         Ok(response_text)
     }
 
     fn process_is_running(process: &mut AcpProcess) -> bool {
         matches!(process.child.try_wait(), Ok(None))
+    }
+
+    /// Handle session/update notification based on ACP protocol spec
+    /// See: https://agentclientprotocol.com/protocol/prompt-turn#3-agent-reports-output
+    fn handle_session_update(update: &Value) {
+        let update_type = update
+            .get("sessionUpdate")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+
+        match update_type {
+            // Content chunks
+            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" => {
+                if let Some(text) = update.get("text").and_then(|v| v.as_str()) {
+                    if !text.trim().is_empty() {
+                        match update_type {
+                            "agent_thought_chunk" => eprintln!("  💭 {}", text),
+                            "agent_message_chunk" => eprintln!("  {}", text),
+                            _ => tracing::debug!("Message chunk: {}", text),
+                        }
+                    }
+                }
+            }
+            // Tool calls
+            "tool_call" => {
+                if let (Some(id), Some(name)) = (
+                    update.get("id").and_then(|v| v.as_str()),
+                    update.get("name").and_then(|v| v.as_str()),
+                ) {
+                    tracing::info!("Tool call [{}]: {}", id, name);
+                    eprintln!("  🔧 Calling tool: {}", name);
+                }
+            }
+            "tool_call_update" => {
+                let status = update
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                match status {
+                    "success" => eprintln!("  ✅ Tool completed"),
+                    "error" => {
+                        if let Some(err) = update.get("error").and_then(|v| v.as_str()) {
+                            eprintln!("  ❌ Tool error: {}", err);
+                        }
+                    }
+                    _ => tracing::debug!("Tool update: {} - {:?}", status, update),
+                }
+            }
+            // Execution plan
+            "plan" => {
+                if let Some(steps) = update.get("steps").and_then(|v| v.as_array()) {
+                    eprintln!("  📋 Plan ({} steps)", steps.len());
+                }
+            }
+            // Session updates
+            "available_commands_update" => tracing::debug!("Commands updated"),
+            "current_mode_update" => {
+                if let Some(mode) = update.get("currentModeId").and_then(|v| v.as_str()) {
+                    tracing::info!("Mode changed: {}", mode);
+                }
+            }
+            "config_option_update" => tracing::debug!("Config updated"),
+            _ => tracing::debug!("ACP update [{}]: {:?}", update_type, update),
+        }
     }
 
     async fn initialize_fresh_process(&self) -> Result<AcpProcess> {
