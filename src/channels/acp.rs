@@ -395,14 +395,15 @@ impl AcpChannel {
             .send_json_rpc_request(process, "session/new", Some(params_value))
             .await?;
 
-        // Parse response to extract session_id
+        // Parse response to extract sessionId (camelCase in JSON)
         let session_id = response
-            .get("session_id")
+            .get("sessionId")
+            .or_else(|| response.get("session_id")) // fallback for compatibility
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .with_context(|| {
                 format!(
-                    "Invalid session/new response: missing session_id: {:?}",
+                    "Invalid session/new response: missing sessionId: {:?}",
                     response
                 )
             })?;
