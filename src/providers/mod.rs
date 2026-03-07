@@ -1195,57 +1195,70 @@ fn create_provider_with_url_and_options(
         "telnyx" => Ok(Box::new(telnyx::TelnyxProvider::new(key))),
 
         // ── OpenAI-compatible providers ──────────────────────
-        "venice" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "venice" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Venice",
             "https://api.venice.ai",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "vercel" | "vercel-ai" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "vercel" | "vercel-ai" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Vercel AI Gateway",
             VERCEL_AI_GATEWAY_BASE_URL,
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "cloudflare" | "cloudflare-ai" => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "Cloudflare AI Gateway",
-            "https://gateway.ai.cloudflare.com/v1",
-            key,
-            AuthStyle::Bearer,
-        ))),
-        name if moonshot_base_url(name).is_some() => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "Moonshot",
-            moonshot_base_url(name).expect("checked in guard"),
-            key,
-            AuthStyle::Bearer,
-        ))),
+        "cloudflare" | "cloudflare-ai" => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "Cloudflare AI Gateway",
+                "https://gateway.ai.cloudflare.com/v1",
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
+            )))
+        }
+        name if moonshot_base_url(name).is_some() => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "Moonshot",
+                moonshot_base_url(name).expect("checked in guard"),
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
+            )))
+        }
         "kimi-code" | "kimi_coding" | "kimi_for_coding" => {
             Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
                 "Kimi Code",
                 "https://api.kimi.com/coding/v1",
                 key,
                 AuthStyle::Bearer,
-                "KimiCLI/0.77",
+                "zeroclaw-agent",
             )))
         }
-        "synthetic" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "synthetic" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Synthetic",
             "https://api.synthetic.new/openai/v1",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "opencode" | "opencode-zen" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "opencode" | "opencode-zen" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "OpenCode Zen",
             "https://opencode.ai/zen/v1",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        name if zai_base_url(name).is_some() => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "Z.AI",
-            zai_base_url(name).expect("checked in guard"),
-            key,
-            AuthStyle::Bearer,
-        ))),
+        name if zai_base_url(name).is_some() => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "Z.AI",
+                zai_base_url(name).expect("checked in guard"),
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
+            )))
+        }
         name if glm_base_url(name).is_some() => Ok(Box::new(
             OpenAiCompatibleProvider::new_no_responses_fallback(
                 "GLM",
@@ -1281,108 +1294,131 @@ fn create_provider_with_url_and_options(
                     &base_url,
                     key,
                     AuthStyle::Bearer,
-                    "QwenCode/1.0",
+                    "zeroclaw-agent",
                     true,
                 ),
             ))
         }
-        "hunyuan" | "tencent" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "hunyuan" | "tencent" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Hunyuan",
             "https://api.hunyuan.cloud.tencent.com/v1",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        name if is_qianfan_alias(name) => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "Qianfan",
-            "https://aip.baidubce.com",
-            key,
-            AuthStyle::Bearer,
-        ))),
-        name if is_doubao_alias(name) => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "Doubao",
-            "https://ark.cn-beijing.volces.com/api/v3",
-            key,
-            AuthStyle::Bearer,
-        ))),
-        name if is_siliconflow_alias(name) => {
-            Ok(Box::new(OpenAiCompatibleProvider::new_with_vision(
+        name if is_qianfan_alias(name) => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "Qianfan",
+                "https://aip.baidubce.com",
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
+            )))
+        }
+        name if is_doubao_alias(name) => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "Doubao",
+                "https://ark.cn-beijing.volces.com/api/v3",
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
+            )))
+        }
+        name if is_siliconflow_alias(name) => Ok(Box::new(
+            OpenAiCompatibleProvider::new_with_user_agent_and_vision(
                 "SiliconFlow",
                 SILICONFLOW_BASE_URL,
                 key,
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
                 true,
+            ),
+        )),
+        name if stepfun_base_url(name).is_some() => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "StepFun",
+                stepfun_base_url(name).expect("checked in guard"),
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
             )))
         }
-        name if stepfun_base_url(name).is_some() => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "StepFun",
-            stepfun_base_url(name).expect("checked in guard"),
-            key,
-            AuthStyle::Bearer,
-        ))),
-        name if qwen_base_url(name).is_some() => {
-            Ok(Box::new(OpenAiCompatibleProvider::new_with_vision(
+        name if qwen_base_url(name).is_some() => Ok(Box::new(
+            OpenAiCompatibleProvider::new_with_user_agent_and_vision(
                 "Qwen",
                 qwen_base_url(name).expect("checked in guard"),
                 key,
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
                 true,
-            )))
-        }
+            ),
+        )),
 
         // ── Extended ecosystem (community favorites) ─────────
-        "groq" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "groq" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Groq",
             "https://api.groq.com/openai/v1",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "mistral" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "mistral" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Mistral",
             "https://api.mistral.ai/v1",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "xai" | "grok" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "xai" | "grok" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "xAI",
             "https://api.x.ai",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "deepseek" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "deepseek" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "DeepSeek",
             "https://api.deepseek.com",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "together" | "together-ai" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "together" | "together-ai" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Together AI",
             "https://api.together.xyz",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "fireworks" | "fireworks-ai" => Ok(Box::new(OpenAiCompatibleProvider::new(
-            "Fireworks AI",
-            "https://api.fireworks.ai/inference/v1",
-            key,
-            AuthStyle::Bearer,
-        ))),
-        "novita" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "fireworks" | "fireworks-ai" => {
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
+                "Fireworks AI",
+                "https://api.fireworks.ai/inference/v1",
+                key,
+                AuthStyle::Bearer,
+                "zeroclaw-agent",
+            )))
+        }
+        "novita" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Novita AI",
             "https://api.novita.ai/openai",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "perplexity" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "perplexity" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Perplexity",
             "https://api.perplexity.ai",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
-        "cohere" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "cohere" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Cohere",
             "https://api.cohere.com/compatibility",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
         "copilot" | "github-copilot" => Ok(Box::new(copilot::CopilotProvider::new(key))),
         "cursor" => Ok(Box::new(cursor::CursorProvider::new())),
@@ -1391,11 +1427,12 @@ fn create_provider_with_url_and_options(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("lm-studio");
-            Ok(Box::new(OpenAiCompatibleProvider::new(
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
                 "LM Studio",
                 "http://localhost:1234/v1",
                 Some(lm_studio_key),
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
             )))
         }
         "llamacpp" | "llama.cpp" => {
@@ -1407,11 +1444,12 @@ fn create_provider_with_url_and_options(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("llama.cpp");
-            Ok(Box::new(OpenAiCompatibleProvider::new(
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
                 "llama.cpp",
                 base_url,
                 Some(llama_cpp_key),
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
             )))
         }
         "sglang" => {
@@ -1419,11 +1457,12 @@ fn create_provider_with_url_and_options(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("http://localhost:30000/v1");
-            Ok(Box::new(OpenAiCompatibleProvider::new(
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
                 "SGLang",
                 base_url,
                 key,
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
             )))
         }
         "vllm" => {
@@ -1431,11 +1470,12 @@ fn create_provider_with_url_and_options(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("http://localhost:8000/v1");
-            Ok(Box::new(OpenAiCompatibleProvider::new(
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
                 "vLLM",
                 base_url,
                 key,
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
             )))
         }
         "osaurus" => {
@@ -1447,11 +1487,12 @@ fn create_provider_with_url_and_options(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .unwrap_or("osaurus");
-            Ok(Box::new(OpenAiCompatibleProvider::new(
+            Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
                 "Osaurus",
                 base_url,
                 Some(osaurus_key),
                 AuthStyle::Bearer,
+                "zeroclaw-agent",
             )))
         }
         "nvidia" | "nvidia-nim" | "build.nvidia.com" => Ok(Box::new(
@@ -1464,11 +1505,12 @@ fn create_provider_with_url_and_options(
         )),
 
         // ── AI inference routers ─────────────────────────────
-        "astrai" => Ok(Box::new(OpenAiCompatibleProvider::new(
+        "astrai" => Ok(Box::new(OpenAiCompatibleProvider::new_with_user_agent(
             "Astrai",
             "https://as-trai.com/v1",
             key,
             AuthStyle::Bearer,
+            "zeroclaw-agent",
         ))),
 
         // ── Cloud AI endpoints ───────────────────────────────

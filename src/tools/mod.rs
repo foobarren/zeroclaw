@@ -15,6 +15,7 @@
 //! To add a new tool, implement [`Tool`] in a new submodule and register it in
 //! [`all_tools_with_runtime`]. See `AGENTS.md` §7.3 for the full change playbook.
 
+pub mod acp_tool;
 pub mod agent_load_tracker;
 pub mod agent_selection;
 pub mod agents_ipc;
@@ -87,6 +88,7 @@ pub mod web_search_config;
 pub mod web_search_tool;
 pub mod xlsx_read;
 
+pub use acp_tool::{create_acp_tool_from_config, AcpTool};
 pub use agent_load_tracker::AgentLoadTracker;
 pub use apply_patch::ApplyPatchTool;
 #[allow(unused_imports)]
@@ -532,6 +534,13 @@ pub fn all_tools_with_runtime(
                 composio_entity_id,
                 security.clone(),
             )));
+        }
+    }
+
+    // ACP (Agent Client Protocol) tool for code analysis and generation
+    if let Some(acp_config) = root_config.channels_config.acp.as_ref() {
+        if let Some(acp_tool) = create_acp_tool_from_config(acp_config) {
+            tool_arcs.push(acp_tool);
         }
     }
 
