@@ -277,8 +277,9 @@ impl AcpChannel {
         process.stdin.flush().await?;
 
         // Read response with timeout, handling notifications
+        // Use longer timeout for complex ACP operations (analysis, code generation, etc.)
         let mut line = String::new();
-        let timeout_duration = std::time::Duration::from_secs(60);
+        let timeout_duration = std::time::Duration::from_secs(300); // 5 minutes for complex tasks
 
         loop {
             line.clear();

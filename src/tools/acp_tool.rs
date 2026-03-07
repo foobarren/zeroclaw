@@ -12,7 +12,8 @@ use serde_json::json;
 use std::sync::Arc;
 
 /// Maximum ACP query execution time before timeout.
-const ACP_TIMEOUT_SECS: u64 = 120;
+/// Increased to support complex analysis and code generation tasks.
+const ACP_TIMEOUT_SECS: u64 = 600; // 10 minutes
 
 /// ACP query tool for code analysis and generation
 pub struct AcpTool {
