@@ -150,6 +150,56 @@ fn live_channels_registry() -> &'static Mutex<HashMap<String, Arc<dyn Channel>>>
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Tool execution context for cross-channel message forwarding.
+/// Stores the current channel and recipient for tools like ACP to stream responses back.
+#[derive(Debug, Clone)]
+pub struct ToolExecutionContext {
+    pub channel: String,
+    pub recipient: String,
+    pub thread_ts: Option<String>,
+}
+
+fn tool_execution_context_store() -> &'static tokio::sync::Mutex<Option<ToolExecutionContext>> {
+    static STORE: OnceLock<tokio::sync::Mutex<Option<ToolExecutionContext>>> = OnceLock::new();
+    STORE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+/// Set the current tool execution context for cross-channel message forwarding.
+/// Returns a guard that automatically clears the context when dropped.
+pub async fn set_tool_execution_context(
+    channel: String,
+    recipient: String,
+    thread_ts: Option<String>,
+) -> ToolExecutionContextGuard {
+    let ctx = ToolExecutionContext {
+        channel,
+        recipient,
+        thread_ts,
+    };
+    let mut guard = tool_execution_context_store().lock().await;
+    *guard = Some(ctx);
+    ToolExecutionContextGuard
+}
+
+/// Guard that clears tool execution context when dropped.
+pub struct ToolExecutionContextGuard;
+
+impl Drop for ToolExecutionContextGuard {
+    fn drop(&mut self) {
+        // Use tokio::spawn to clear the context asynchronously
+        tokio::spawn(async {
+            let mut guard = tool_execution_context_store().lock().await;
+            *guard = None;
+        });
+    }
+}
+
+/// Get the current tool execution context, if any.
+pub async fn get_tool_execution_context() -> Option<ToolExecutionContext> {
+    let guard = tool_execution_context_store().lock().await;
+    guard.clone()
+}
+
 fn register_live_channels(channels_by_name: &HashMap<String, Arc<dyn Channel>>) {
     let mut guard = live_channels_registry()
         .lock()
@@ -3352,6 +3402,15 @@ async fn process_channel_message(
     if cancellation_token.is_cancelled() {
         return;
     }
+
+    // Set tool execution context for cross-channel message forwarding
+    // This allows tools like ACP to stream responses back to the original channel
+    let _ctx_guard = set_tool_execution_context(
+        msg.channel.clone(),
+        msg.reply_target.clone(),
+        msg.thread_ts.clone(),
+    )
+    .await;
 
     println!(
         "  💬 [{}] from {}: {}",

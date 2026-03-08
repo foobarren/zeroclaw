@@ -47,7 +47,7 @@ pub struct AcpChannel {
     /// Next message ID for JSON-RPC requests
     next_message_id: Arc<AtomicU64>,
     /// Optional response channel for sending ACP responses back to original channel
-    response_channel: Option<Arc<dyn Channel>>,
+    response_channel: Arc<Mutex<Option<Arc<dyn Channel>>>>,
     /// Recipient user ID for streaming ACP updates (thought chunks, tool calls, etc)
     current_recipient: Arc<Mutex<Option<String>>>,
 }
@@ -189,7 +189,7 @@ impl AcpChannel {
             process: Arc::new(Mutex::new(None)),
             send_operation_lock: Arc::new(Mutex::new(())),
             next_message_id: Arc::new(AtomicU64::new(0)),
-            response_channel: None,
+            response_channel: Arc::new(Mutex::new(None)),
             current_recipient: Arc::new(Mutex::new(None)),
         }
     }
@@ -202,8 +202,15 @@ impl AcpChannel {
     }
 
     /// Set the response channel for sending ACP responses back to original channel
-    pub fn set_response_channel(&mut self, channel: Arc<dyn Channel>) {
-        self.response_channel = Some(channel);
+    pub async fn set_response_channel(&self, channel: Arc<dyn Channel>) {
+        let mut guard = self.response_channel.lock().await;
+        *guard = Some(channel);
+    }
+
+    /// Clear the response channel after use
+    pub async fn clear_response_channel(&self) {
+        let mut guard = self.response_channel.lock().await;
+        *guard = None;
     }
 
     /// Start the OpenCode ACP subprocess and establish connection.
@@ -568,7 +575,8 @@ impl AcpChannel {
                 if let Some(text) = extract_text(update) {
                     if !text.trim().is_empty() {
                         // Stream thought chunk to user via response channel
-                        if let Some(ref response_channel) = self.response_channel {
+                        let response_channel_guard = self.response_channel.lock().await;
+                        if let Some(ref response_channel) = *response_channel_guard {
                             if let Some(ref recipient_id) = recipient {
                                 let thought_message = format!("💭 {}", text);
                                 let msg = SendMessage::new(thought_message, recipient_id.clone());
@@ -585,7 +593,8 @@ impl AcpChannel {
                 if let Some(text) = extract_text(update) {
                     if !text.trim().is_empty() {
                         // Stream message chunk to user via response channel
-                        if let Some(ref response_channel) = self.response_channel {
+                        let response_channel_guard = self.response_channel.lock().await;
+                        if let Some(ref response_channel) = *response_channel_guard {
                             if let Some(ref recipient_id) = recipient {
                                 let msg = SendMessage::new(text.to_string(), recipient_id.clone());
                                 let _ = response_channel.send(&msg).await;
@@ -612,13 +621,15 @@ impl AcpChannel {
                 ) {
                     tracing::info!("Tool call [{}]: {}", id, name);
                     // Notify user about tool invocation
-                    if let Some(ref response_channel) = self.response_channel {
+                    let response_channel_guard = self.response_channel.lock().await;
+                    if let Some(ref response_channel) = *response_channel_guard {
                         if let Some(ref recipient_id) = recipient {
                             let tool_msg = format!("🔧 Calling tool: {}", name);
                             let msg = SendMessage::new(tool_msg, recipient_id.clone());
                             let _ = response_channel.send(&msg).await;
                         }
                     } else {
+                        drop(response_channel_guard);
                         eprintln!("  🔧 Calling tool: {}", name);
                     }
                 }
@@ -630,25 +641,29 @@ impl AcpChannel {
                     .unwrap_or("unknown");
                 match status {
                     "success" => {
-                        if let Some(ref response_channel) = self.response_channel {
+                        let response_channel_guard = self.response_channel.lock().await;
+                        if let Some(ref response_channel) = *response_channel_guard {
                             if let Some(ref recipient_id) = recipient {
                                 let done_msg = "✅ Tool completed".to_string();
                                 let msg = SendMessage::new(done_msg, recipient_id.clone());
                                 let _ = response_channel.send(&msg).await;
                             }
                         } else {
+                            drop(response_channel_guard);
                             eprintln!("  ✅ Tool completed");
                         }
                     }
                     "error" => {
                         if let Some(err) = update.get("error").and_then(|v| v.as_str()) {
-                            if let Some(ref response_channel) = self.response_channel {
+                            let response_channel_guard = self.response_channel.lock().await;
+                            if let Some(ref response_channel) = *response_channel_guard {
                                 if let Some(ref recipient_id) = recipient {
                                     let err_msg = format!("❌ Tool error: {}", err);
                                     let msg = SendMessage::new(err_msg, recipient_id.clone());
                                     let _ = response_channel.send(&msg).await;
                                 }
                             } else {
+                                drop(response_channel_guard);
                                 eprintln!("  ❌ Tool error: {}", err);
                             }
                         }
@@ -659,13 +674,15 @@ impl AcpChannel {
             // Execution plan
             "plan" => {
                 if let Some(steps) = update.get("steps").and_then(|v| v.as_array()) {
-                    if let Some(ref response_channel) = self.response_channel {
+                    let response_channel_guard = self.response_channel.lock().await;
+                    if let Some(ref response_channel) = *response_channel_guard {
                         if let Some(ref recipient_id) = recipient {
                             let plan_msg = format!("📋 Plan ({} steps)", steps.len());
                             let msg = SendMessage::new(plan_msg, recipient_id.clone());
                             let _ = response_channel.send(&msg).await;
                         }
                     } else {
+                        drop(response_channel_guard);
                         eprintln!("  📋 Plan ({} steps)", steps.len());
                     }
                 }
@@ -844,7 +861,8 @@ impl Channel for AcpChannel {
                     }
 
                     // Send response back through response_channel if set
-                    if let Some(response_channel) = &self.response_channel {
+                    let response_channel_guard = self.response_channel.lock().await;
+                    if let Some(ref response_channel) = *response_channel_guard {
                         let response_message =
                             SendMessage::new(response, message.recipient.clone());
                         if let Err(e) = response_channel.send(&response_message).await {
@@ -854,6 +872,7 @@ impl Channel for AcpChannel {
                             );
                         }
                     } else {
+                        drop(response_channel_guard);
                         // Log if no response channel configured
                         tracing::info!(
                             "ACP response ready (no response channel configured): {}",
@@ -1129,8 +1148,8 @@ mod tests {
         assert_eq!(json["prompt"][0]["text"], "Hello");
     }
 
-    #[test]
-    fn acp_channel_set_response_channel() {
+    #[tokio::test]
+    async fn acp_channel_set_response_channel() {
         use super::Channel;
         use crate::channels::traits::SendMessage;
         use std::sync::Arc;
@@ -1166,14 +1185,14 @@ mod tests {
             allowed_users: vec![],
         };
 
-        let mut channel = AcpChannel::new(config);
+        let channel = AcpChannel::new(config);
         let mock_channel = Arc::new(MockChannel);
 
         // Initially no response channel
         // (Cannot directly access private field, but we can test via public API)
 
-        // Set response channel
-        channel.set_response_channel(mock_channel.clone());
+        // Set response channel (async now)
+        channel.set_response_channel(mock_channel.clone()).await;
 
         // Verify channel can be set (no panic)
         // This test mainly ensures the method exists and works

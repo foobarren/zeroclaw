@@ -6,6 +6,7 @@
 use super::traits::{Tool, ToolResult};
 use crate::channels::acp::AcpChannel;
 use crate::channels::traits::SendMessage;
+use crate::channels::{get_live_channel, get_tool_execution_context};
 use crate::config::schema::AcpConfig;
 use async_trait::async_trait;
 use serde_json::json;
@@ -65,8 +66,22 @@ impl Tool for AcpTool {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow::anyhow!("Missing or empty 'query' parameter"))?;
 
+        // Try to get the current tool execution context for cross-channel forwarding
+        let ctx = get_tool_execution_context().await;
+
+        // Set response channel if we have context (message from a channel like DingTalk)
+        if let Some(ref ctx) = ctx {
+            if let Some(target_channel) = get_live_channel(&ctx.channel) {
+                self.channel.set_response_channel(target_channel).await;
+            }
+        }
+
         // Create a message for the ACP channel
-        let message = SendMessage::new(query.to_string(), "acp_user".to_string());
+        let recipient = ctx
+            .as_ref()
+            .map(|c| c.recipient.clone())
+            .unwrap_or_else(|| "acp_user".to_string());
+        let message = SendMessage::new(query.to_string(), recipient);
 
         // Execute with timeout using send_and_wait to get actual response
         let result = tokio::time::timeout(
@@ -74,6 +89,9 @@ impl Tool for AcpTool {
             self.channel.send_and_wait(&message),
         )
         .await;
+
+        // Clear response channel after execution
+        self.channel.clear_response_channel().await;
 
         match result {
             Ok(Ok(response)) => Ok(ToolResult {
