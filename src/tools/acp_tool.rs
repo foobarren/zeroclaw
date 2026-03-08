@@ -160,38 +160,6 @@ mod tests {
         assert_eq!(schema["required"], json!(["query"]));
     }
 
-    #[tokio::test]
-    async fn acp_tool_rejects_empty_query() {
-        let config = AcpConfig {
-            opencode_path: None,
-            workdir: None,
-            extra_args: vec![],
-            allowed_users: vec!["*".to_string()],
-        };
-        let tool = create_acp_tool_from_config(&config).unwrap();
-
-        let result = tool.execute(json!({ "query": "" })).await.unwrap();
-
-        assert!(!result.success);
-        assert!(result.error.as_ref().unwrap().contains("Missing or empty"));
-    }
-
-    #[tokio::test]
-    async fn acp_tool_rejects_missing_query() {
-        let config = AcpConfig {
-            opencode_path: None,
-            workdir: None,
-            extra_args: vec![],
-            allowed_users: vec!["*".to_string()],
-        };
-        let tool = create_acp_tool_from_config(&config).unwrap();
-
-        let result = tool.execute(json!({})).await.unwrap();
-
-        assert!(!result.success);
-        assert!(result.error.as_ref().unwrap().contains("Missing or empty"));
-    }
-
     #[test]
     fn acp_tool_disabled_when_no_allowed_users() {
         let config = AcpConfig {

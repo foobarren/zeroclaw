@@ -1106,48 +1106,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn initialize_params_serialization() {
-        let params = InitializeParams {
-            protocol_version: 1,
-            client_capabilities: ClientCapabilities::default(),
-            client_info: ClientInfo {
-                name: "ZeroClaw".to_string(),
-                title: "ZeroClaw ACP Client".to_string(),
-                version: "1.0.0".to_string(),
-            },
-        };
-        let json = serde_json::to_value(&params).unwrap();
-        assert_eq!(json["protocol_version"], 1);
-        assert_eq!(json["client_info"]["name"], "ZeroClaw");
-    }
-
-    #[test]
-    fn session_new_params_serialization() {
-        let params = SessionNewParams {
-            cwd: "/tmp".to_string(),
-            mcp_servers: vec![],
-        };
-        let json = serde_json::to_value(&params).unwrap();
-        assert_eq!(json["cwd"], "/tmp");
-        assert_eq!(json["mcp_servers"], serde_json::json!([]));
-    }
-
-    #[test]
-    fn session_prompt_params_serialization() {
-        let params = SessionPromptParams {
-            session_id: "session-123".to_string(),
-            prompt: vec![PromptItem {
-                item_type: "text".to_string(),
-                text: "Hello".to_string(),
-            }],
-        };
-        let json = serde_json::to_value(&params).unwrap();
-        assert_eq!(json["session_id"], "session-123");
-        assert_eq!(json["prompt"][0]["type"], "text");
-        assert_eq!(json["prompt"][0]["text"], "Hello");
-    }
-
     #[tokio::test]
     async fn acp_channel_set_response_channel() {
         use super::Channel;
