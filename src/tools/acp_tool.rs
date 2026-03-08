@@ -5,7 +5,7 @@
 
 use super::traits::{Tool, ToolResult};
 use crate::channels::acp::AcpChannel;
-use crate::channels::traits::{Channel, SendMessage};
+use crate::channels::traits::SendMessage;
 use crate::config::schema::AcpConfig;
 use async_trait::async_trait;
 use serde_json::json;
@@ -68,17 +68,17 @@ impl Tool for AcpTool {
         // Create a message for the ACP channel
         let message = SendMessage::new(query.to_string(), "acp_user".to_string());
 
-        // Execute the query with timeout
+        // Execute with timeout using send_and_wait to get actual response
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(ACP_TIMEOUT_SECS),
-            Channel::send(&*self.channel, &message),
+            self.channel.send_and_wait(&message),
         )
         .await;
 
         match result {
-            Ok(Ok(())) => Ok(ToolResult {
+            Ok(Ok(response)) => Ok(ToolResult {
                 success: true,
-                output: format!("ACP query submitted successfully: {}", query),
+                output: response,
                 error: None,
             }),
             Ok(Err(e)) => Ok(ToolResult {
@@ -90,7 +90,7 @@ impl Tool for AcpTool {
                 success: false,
                 output: String::new(),
                 error: Some(format!(
-                    "ACP query timed out after {} seconds",
+                    "ACP query timed out after {} seconds. Try splitting into smaller queries.",
                     ACP_TIMEOUT_SECS
                 )),
             }),
