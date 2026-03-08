@@ -5573,18 +5573,26 @@ fn setup_channels() -> Result<ChannelsConfig> {
                     .interact_text()?;
 
                 // Test connection
+                // Run in separate thread to avoid "Cannot drop a runtime" panic
+                // reqwest::blocking::Client must be created and dropped within the same thread
                 print!("  {} Testing connection... ", style("⏳").dim());
-                let client = reqwest::blocking::Client::new();
-                let body = serde_json::json!({
-                    "clientId": client_id,
-                    "clientSecret": client_secret,
-                });
-                match client
-                    .post("https://api.dingtalk.com/v1.0/gateway/connections/open")
-                    .json(&body)
-                    .send()
-                {
-                    Ok(resp) if resp.status().is_success() => {
+                let client_id_clone = client_id.clone();
+                let client_secret_clone = client_secret.clone();
+                let thread_result = std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::new();
+                    let body = serde_json::json!({
+                        "clientId": client_id_clone,
+                        "clientSecret": client_secret_clone,
+                    });
+                    let resp = client
+                        .post("https://api.dingtalk.com/v1.0/gateway/connections/open")
+                        .json(&body)
+                        .send()?;
+                    Ok::<_, reqwest::Error>(resp.status().is_success())
+                })
+                .join();
+                match thread_result {
+                    Ok(Ok(true)) => {
                         println!(
                             "\r  {} DingTalk credentials verified        ",
                             style("✅").green().bold()
@@ -5640,31 +5648,31 @@ fn setup_channels() -> Result<ChannelsConfig> {
                     Input::new().with_prompt("  App Secret").interact_text()?;
 
                 // Test connection
+                // Run in separate thread to avoid "Cannot drop a runtime" panic
+                // reqwest::blocking::Client must be created and dropped within the same thread
                 print!("  {} Testing connection... ", style("⏳").dim());
-                let client = reqwest::blocking::Client::new();
-                let body = serde_json::json!({
-                    "appId": app_id,
-                    "clientSecret": app_secret,
-                });
-                match client
-                    .post("https://bots.qq.com/app/getAppAccessToken")
-                    .json(&body)
-                    .send()
-                {
-                    Ok(resp) if resp.status().is_success() => {
-                        let data: serde_json::Value = resp.json().unwrap_or_default();
-                        if data.get("access_token").is_some() {
-                            println!(
-                                "\r  {} QQ Bot credentials verified        ",
-                                style("✅").green().bold()
-                            );
-                        } else {
-                            println!(
-                                "\r  {} Auth error — check your credentials",
-                                style("❌").red().bold()
-                            );
-                            continue;
-                        }
+                let app_id_clone = app_id.clone();
+                let app_secret_clone = app_secret.clone();
+                let thread_result = std::thread::spawn(move || {
+                    let client = reqwest::blocking::Client::new();
+                    let body = serde_json::json!({
+                        "appId": app_id_clone,
+                        "clientSecret": app_secret_clone,
+                    });
+                    let resp = client
+                        .post("https://bots.qq.com/app/getAppAccessToken")
+                        .json(&body)
+                        .send()?;
+                    let data: serde_json::Value = resp.json().unwrap_or_default();
+                    Ok::<_, reqwest::Error>(data.get("access_token").is_some())
+                })
+                .join();
+                match thread_result {
+                    Ok(Ok(true)) => {
+                        println!(
+                            "\r  {} QQ Bot credentials verified        ",
+                            style("✅").green().bold()
+                        );
                     }
                     _ => {
                         println!(
