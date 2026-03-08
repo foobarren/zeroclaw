@@ -48,6 +48,8 @@ pub struct AcpChannel {
     next_message_id: Arc<AtomicU64>,
     /// Optional response channel for sending ACP responses back to original channel
     response_channel: Option<Arc<dyn Channel>>,
+    /// Recipient user ID for streaming ACP updates (thought chunks, tool calls, etc)
+    current_recipient: Arc<Mutex<Option<String>>>,
 }
 /// Active ACP process with I/O handles and session state.
 struct AcpProcess {
@@ -188,6 +190,7 @@ impl AcpChannel {
             send_operation_lock: Arc::new(Mutex::new(())),
             next_message_id: Arc::new(AtomicU64::new(0)),
             response_channel: None,
+            current_recipient: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -305,12 +308,12 @@ impl AcpChannel {
                                 if method == "session/update" {
                                     if let Some(params) = value.get("params") {
                                         if let Some(update) = params.get("update") {
-                                            Self::handle_session_update(update);
+                                            self.handle_session_update(update).await;
                                         } else {
-                                            Self::handle_session_update(params);
+                                            self.handle_session_update(params).await;
                                         }
                                     } else {
-                                        Self::handle_session_update(&value);
+                                        self.handle_session_update(&value).await;
                                     }
                                 }
                             }
@@ -436,21 +439,34 @@ impl AcpChannel {
             .await?;
 
         // Parse ACP session/prompt response according to protocol spec
-        // See: https://agentclientprotocol.com/protocol/prompt-turn#4-check-for-completion
-        //
-        // Response structure:
-        // {
-        //   "stopReason": "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled",
-        //   "usage"?: { "totalTokens", "inputTokens", "outputTokens", ... },
-        //   "state"?: { ... } // Optional state information
-        // }
-        //
-        // Note: Actual message content is delivered via session/update notifications,
-        // not in the response itself.
+        // For OpenCode ACP, actual response is in result.state.messages
 
         let mut response_parts = Vec::new();
 
-        // 1. Parse stop reason
+        // 1. Extract actual message content from state.messages
+        // This is the most important part - the actual ACP analysis/output
+        if let Some(state) = response.get("state") {
+            if let Some(messages) = state.get("messages").and_then(|v| v.as_array()) {
+                for msg in messages {
+                    if let Some(role) = msg.get("role").and_then(|v| v.as_str()) {
+                        if role == "assistant" {
+                            if let Some(parts) = msg.get("parts").and_then(|v| v.as_array()) {
+                                for part in parts {
+                                    if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                                        if !text.trim().is_empty() {
+                                            // Add actual content to output (this will be shown to user)
+                                            response_parts.push(text.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Add status line
         let stop_reason = response
             .get("stopReason")
             .and_then(|v| v.as_str())
@@ -465,20 +481,17 @@ impl AcpChannel {
             _ => "ℹ️",
         };
 
-        response_parts.push(format!(
-            "{} ACP query {}",
-            status_emoji,
-            match stop_reason {
-                "end_turn" => "completed",
-                "max_tokens" => "reached max tokens",
-                "max_turn_requests" => "reached max turn requests",
-                "refusal" => "refused",
-                "cancelled" => "cancelled",
-                _ => "finished",
-            }
-        ));
+        if !response_parts.is_empty() {
+            // Content extracted, add status at end
+            response_parts.push(String::new()); // Empty line
+            response_parts.push(format!("---"));
+            response_parts.push(format!("{} ACP {}", status_emoji, stop_reason));
+        } else {
+            // No content extracted, just show status
+            response_parts.push(format!("{} ACP query {}", status_emoji, stop_reason));
+        }
 
-        // 2. Parse usage statistics
+        // 3. Add usage statistics
         if let Some(usage) = response.get("usage") {
             let mut usage_parts = Vec::new();
 
@@ -496,26 +509,23 @@ impl AcpChannel {
             }
 
             if !usage_parts.is_empty() {
-                response_parts.push(format!("   📊 Tokens: {}", usage_parts.join(", ")));
+                response_parts.push(format!("📊 Tokens: {}", usage_parts.join(", ")));
             }
         }
 
-        // 3. Parse optional state information
+        // 4. Parse optional state information (mode changes, etc)
         if let Some(state) = response.get("state") {
-            // Check for mode changes
             if let Some(mode_id) = state.get("currentModeId").and_then(|v| v.as_str()) {
-                response_parts.push(format!("   🔄 Mode: {}", mode_id));
-            }
-
-            // Check for session metadata
-            if let Some(session_id) = state.get("sessionId").and_then(|v| v.as_str()) {
-                tracing::debug!("Session state includes sessionId: {}", session_id);
+                response_parts.push(format!("🔄 Mode: {}", mode_id));
             }
         }
 
-        // 4. Log and return
         let response_text = response_parts.join("\n");
-        tracing::info!("{}", response_text);
+        // Log just the first line to avoid spam
+        tracing::info!(
+            "ACP response: {}",
+            response_text.lines().next().unwrap_or("")
+        );
         Ok(response_text)
     }
 
@@ -525,22 +535,72 @@ impl AcpChannel {
 
     /// Handle session/update notification based on ACP protocol spec
     /// See: https://agentclientprotocol.com/protocol/prompt-turn#3-agent-reports-output
-    fn handle_session_update(update: &Value) {
+    async fn handle_session_update(&self, update: &Value) {
         let update_type = update
             .get("sessionUpdate")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown");
 
+        // Get the current recipient for streaming updates
+        let recipient = {
+            let guard = self.current_recipient.lock().await;
+            guard.clone()
+        };
+
+        // Helper to extract text from either direct "text" field or "content.text" field
+        let extract_text = |update: &Value| -> Option<String> {
+            // Try direct "text" field first
+            if let Some(text) = update.get("text").and_then(|v| v.as_str()) {
+                return Some(text.to_string());
+            }
+            // Try "content.text" field (ACP protocol format)
+            if let Some(content) = update.get("content").and_then(|v| v.as_object()) {
+                if let Some(text) = content.get("text").and_then(|v| v.as_str()) {
+                    return Some(text.to_string());
+                }
+            }
+            None
+        };
+
         match update_type {
-            // Content chunks
-            "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" => {
-                if let Some(text) = update.get("text").and_then(|v| v.as_str()) {
+            // Content chunks - stream these to the user in real-time
+            "agent_thought_chunk" => {
+                if let Some(text) = extract_text(update) {
                     if !text.trim().is_empty() {
-                        match update_type {
-                            "agent_thought_chunk" => eprintln!("  💭 {}", text),
-                            "agent_message_chunk" => eprintln!("  {}", text),
-                            _ => tracing::debug!("Message chunk: {}", text),
+                        // Stream thought chunk to user via response channel
+                        if let Some(ref response_channel) = self.response_channel {
+                            if let Some(ref recipient_id) = recipient {
+                                let thought_message = format!("💭 {}", text);
+                                let msg = SendMessage::new(thought_message, recipient_id.clone());
+                                let _ = response_channel.send(&msg).await;
+                            }
                         }
+                        // Always log to stderr and tracing for visibility
+                        eprintln!("  💭 {}", text);
+                        tracing::info!("  💭 {}", text);
+                    }
+                }
+            }
+            "agent_message_chunk" => {
+                if let Some(text) = extract_text(update) {
+                    if !text.trim().is_empty() {
+                        // Stream message chunk to user via response channel
+                        if let Some(ref response_channel) = self.response_channel {
+                            if let Some(ref recipient_id) = recipient {
+                                let msg = SendMessage::new(text.to_string(), recipient_id.clone());
+                                let _ = response_channel.send(&msg).await;
+                            }
+                        }
+                        // Always log to stderr and tracing for visibility
+                        eprintln!("  {}", text);
+                        tracing::info!("  {}", text);
+                    }
+                }
+            }
+            "user_message_chunk" => {
+                if let Some(text) = extract_text(update) {
+                    if !text.trim().is_empty() {
+                        tracing::info!("User message chunk: {}", text);
                     }
                 }
             }
@@ -551,7 +611,16 @@ impl AcpChannel {
                     update.get("name").and_then(|v| v.as_str()),
                 ) {
                     tracing::info!("Tool call [{}]: {}", id, name);
-                    eprintln!("  🔧 Calling tool: {}", name);
+                    // Notify user about tool invocation
+                    if let Some(ref response_channel) = self.response_channel {
+                        if let Some(ref recipient_id) = recipient {
+                            let tool_msg = format!("🔧 Calling tool: {}", name);
+                            let msg = SendMessage::new(tool_msg, recipient_id.clone());
+                            let _ = response_channel.send(&msg).await;
+                        }
+                    } else {
+                        eprintln!("  🔧 Calling tool: {}", name);
+                    }
                 }
             }
             "tool_call_update" => {
@@ -560,10 +629,28 @@ impl AcpChannel {
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
                 match status {
-                    "success" => eprintln!("  ✅ Tool completed"),
+                    "success" => {
+                        if let Some(ref response_channel) = self.response_channel {
+                            if let Some(ref recipient_id) = recipient {
+                                let done_msg = "✅ Tool completed".to_string();
+                                let msg = SendMessage::new(done_msg, recipient_id.clone());
+                                let _ = response_channel.send(&msg).await;
+                            }
+                        } else {
+                            eprintln!("  ✅ Tool completed");
+                        }
+                    }
                     "error" => {
                         if let Some(err) = update.get("error").and_then(|v| v.as_str()) {
-                            eprintln!("  ❌ Tool error: {}", err);
+                            if let Some(ref response_channel) = self.response_channel {
+                                if let Some(ref recipient_id) = recipient {
+                                    let err_msg = format!("❌ Tool error: {}", err);
+                                    let msg = SendMessage::new(err_msg, recipient_id.clone());
+                                    let _ = response_channel.send(&msg).await;
+                                }
+                            } else {
+                                eprintln!("  ❌ Tool error: {}", err);
+                            }
                         }
                     }
                     _ => tracing::debug!("Tool update: {} - {:?}", status, update),
@@ -572,10 +659,18 @@ impl AcpChannel {
             // Execution plan
             "plan" => {
                 if let Some(steps) = update.get("steps").and_then(|v| v.as_array()) {
-                    eprintln!("  📋 Plan ({} steps)", steps.len());
+                    if let Some(ref response_channel) = self.response_channel {
+                        if let Some(ref recipient_id) = recipient {
+                            let plan_msg = format!("📋 Plan ({} steps)", steps.len());
+                            let msg = SendMessage::new(plan_msg, recipient_id.clone());
+                            let _ = response_channel.send(&msg).await;
+                        }
+                    } else {
+                        eprintln!("  📋 Plan ({} steps)", steps.len());
+                    }
                 }
             }
-            // Session updates
+            // Session updates - these are internal state changes, no need to stream
             "available_commands_update" => tracing::debug!("Commands updated"),
             "current_mode_update" => {
                 if let Some(mode) = update.get("currentModeId").and_then(|v| v.as_str()) {
@@ -632,6 +727,12 @@ impl AcpChannel {
             );
         }
 
+        // Set the current recipient for streaming updates
+        {
+            let mut recipient_guard = self.current_recipient.lock().await;
+            *recipient_guard = Some(message.recipient.clone());
+        }
+
         let content = super::strip_tool_call_tags(&message.content);
         let mut last_error = None;
 
@@ -663,6 +764,11 @@ impl AcpChannel {
                     } else {
                         self.restore_process(None).await;
                     }
+                    // Clear recipient after completion
+                    {
+                        let mut recipient_guard = self.current_recipient.lock().await;
+                        *recipient_guard = None;
+                    }
                     return Ok(response);
                 }
                 Err(error) => {
@@ -673,6 +779,12 @@ impl AcpChannel {
                     last_error = Some(error);
                 }
             }
+        }
+
+        // Clear recipient on error
+        {
+            let mut recipient_guard = self.current_recipient.lock().await;
+            *recipient_guard = None;
         }
 
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("ACP send_and_wait failed")))
@@ -699,6 +811,12 @@ impl Channel for AcpChannel {
             return Ok(());
         }
 
+        // Set the current recipient for streaming updates
+        {
+            let mut recipient_guard = self.current_recipient.lock().await;
+            *recipient_guard = Some(message.recipient.clone());
+        }
+
         // Strip tool call tags from outgoing messages
         let content = super::strip_tool_call_tags(&message.content);
 
@@ -717,6 +835,12 @@ impl Channel for AcpChannel {
                         self.restore_process(Some(process)).await;
                     } else {
                         self.restore_process(None).await;
+                    }
+
+                    // Clear recipient after completion
+                    {
+                        let mut recipient_guard = self.current_recipient.lock().await;
+                        *recipient_guard = None;
                     }
 
                     // Send response back through response_channel if set
@@ -753,6 +877,12 @@ impl Channel for AcpChannel {
                     last_error = Some(error);
                 }
             }
+        }
+
+        // Clear recipient on error
+        {
+            let mut recipient_guard = self.current_recipient.lock().await;
+            *recipient_guard = None;
         }
 
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("ACP send failed with unknown error")))
