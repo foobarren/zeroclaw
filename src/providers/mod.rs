@@ -1344,7 +1344,7 @@ fn create_provider_with_url_and_options(
             )))
         }
         name if qwen_base_url(name).is_some() => Ok(Box::new(
-            OpenAiCompatibleProvider::new_with_user_agent_and_vision(
+            OpenAiCompatibleProvider::new_with_vision_no_native_tools(
                 "Qwen",
                 qwen_base_url(name).expect("checked in guard"),
                 key,

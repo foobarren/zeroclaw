@@ -104,6 +104,7 @@ opencode --version
 
 # 复现步骤
 # 1. 运行 ZeroClaw
+RUST_BACKTRACE=1 RUST_LOG=debug zeroclaw daemon
 # 2. 调用 acp_query
 # 3. 观察 EPIPE 错误
 

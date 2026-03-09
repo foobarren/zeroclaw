@@ -14,7 +14,7 @@ site/node_modules/
 site/.vite/
 site/public/docs-content/
 gh-pages/
-
+target/
 .idea
 
 # Environment files (may contain secrets)

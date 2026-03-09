@@ -186,6 +186,31 @@ impl OpenAiCompatibleProvider {
         )
     }
 
+    /// Constructor for providers that support vision but require prompt-guided tool calling.
+    /// Sets native_tool_calling = false to use XML tool protocol instead of OpenAI-style tools.
+    pub fn new_with_vision_no_native_tools(
+        name: &str,
+        base_url: &str,
+        credential: Option<&str>,
+        auth_style: AuthStyle,
+        user_agent: &str,
+        supports_vision: bool,
+    ) -> Self {
+        Self {
+            name: name.to_string(),
+            base_url: base_url.trim_end_matches('/').to_string(),
+            credential: credential.map(ToString::to_string),
+            auth_header: auth_style,
+            supports_vision,
+            supports_responses_fallback: true,
+            user_agent: Some(user_agent.to_string()),
+            merge_system_into_user: false,
+            native_tool_calling: false,
+            api_mode: CompatibleApiMode::OpenAiChatCompletions,
+            max_tokens_override: None,
+        }
+    }
+
     /// For providers that do not support `role: system` (e.g. MiniMax).
     /// System prompt content is prepended to the first user message instead.
     pub fn new_merge_system_into_user(
