@@ -4303,13 +4303,28 @@ fn channel_menu_choices() -> &'static [ChannelMenuChoice] {
     CHANNEL_MENU_CHOICES
 }
 
+/// Load existing ChannelsConfig from config.toml to preserve other channels
+/// when adding/updating one channel.
+fn load_existing_channels_config() -> Option<ChannelsConfig> {
+    use std::path::Path;
+    let home = directories::UserDirs::new()?.home_dir().to_path_buf();
+    let config_path = home.join(".zeroclaw").join("config.toml");
+    if !Path::new(&config_path).exists() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&config_path).ok()?;
+    let parsed: crate::config::Config = toml::from_str(&raw).ok()?;
+    Some(parsed.channels_config)
+}
+
 #[allow(clippy::too_many_lines)]
 fn setup_channels() -> Result<ChannelsConfig> {
     print_bullet("Channels let you talk to ZeroClaw from anywhere.");
     print_bullet("CLI is always available. Connect more channels now.");
     println!();
 
-    let mut config = ChannelsConfig::default();
+    // Load existing channel config to preserve other channels when adding/updating one
+    let mut config = load_existing_channels_config().unwrap_or_default();
     let menu_choices = channel_menu_choices();
 
     loop {
