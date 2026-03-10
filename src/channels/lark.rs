@@ -209,8 +209,10 @@ struct LarkMessage {
     mentions: Vec<serde_json::Value>,
 }
 
-/// Heartbeat timeout for WS connection — must be larger than ping_interval (default 120 s).
-/// If no binary frame (pong or event) is received within this window, reconnect.
+/// Heartbeat timeout for WS connection — must be larger than ping_interval.
+/// Default ping_interval is 60s, so timeout is set to 5x (300s) to allow for
+/// network latency while detecting failures. If no binary frame (pong or event)
+/// is received within this window, reconnect.
 const WS_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Refresh tenant token this many seconds before the announced expiry.
 const LARK_TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(120);
@@ -928,7 +930,9 @@ impl LarkChannel {
         let (mut write, mut read) = ws_stream.split();
         tracing::info!("Lark: WS connected (service_id={service_id})");
 
-        let mut ping_secs = client_config.ping_interval.unwrap_or(120).max(10);
+        // Use 60s ping interval by default (more aggressive than server's 120s default)
+        // to prevent connection drops due to idle timeout. Server may override in pong.
+        let mut ping_secs = client_config.ping_interval.unwrap_or(60).max(10);
         let mut hb_interval = tokio::time::interval(Duration::from_secs(ping_secs));
         let mut timeout_check = tokio::time::interval(Duration::from_secs(10));
         hb_interval.tick().await; // consume immediate tick
@@ -1015,6 +1019,7 @@ impl LarkChannel {
                         if frame.header_value("type") == "pong" {
                             if let Some(p) = &frame.payload {
                                 if let Ok(cfg) = serde_json::from_slice::<WsClientConfig>(p) {
+                                    tracing::debug!("Lark: pong payload = {:?}", cfg);
                                     if let Some(secs) = cfg.ping_interval {
                                         let secs = secs.max(10);
                                         if secs != ping_secs {
@@ -1022,7 +1027,11 @@ impl LarkChannel {
                                             hb_interval = tokio::time::interval(Duration::from_secs(ping_secs));
                                             tracing::info!("Lark: ping_interval → {ping_secs}s");
                                         }
+                                    } else {
+                                        tracing::debug!("Lark: pong did not include PingInterval, using {ping_secs}s");
                                     }
+                                } else {
+                                    tracing::warn!("Lark: pong payload parse failed");
                                 }
                             }
                         }
