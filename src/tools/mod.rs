@@ -88,7 +88,7 @@ pub mod web_search_config;
 pub mod web_search_tool;
 pub mod xlsx_read;
 
-pub use acp_tool::{create_acp_tool_from_config, AcpTool};
+pub use acp_tool::create_acp_tool_from_config;
 pub use agent_load_tracker::AgentLoadTracker;
 pub use apply_patch::ApplyPatchTool;
 #[allow(unused_imports)]
